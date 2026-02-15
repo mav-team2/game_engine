@@ -1,6 +1,7 @@
 #include "core/config.hpp"
 #include "core/logger.hpp"
 #include "core/types.hpp"
+#include "ecs/systems.hpp"
 #include "game/game_loop.hpp"
 #include "game/world.hpp"
 #include "net/protocol.hpp"
@@ -20,6 +21,7 @@
 
 struct PerSocketData {
     SessionId session_id;
+    InputMsg  input_msg;   // A4: reusable parse target (avoids per-message alloc)
 };
 
 // ── Utilities ────────────────────────────────────────────────────────
@@ -45,10 +47,15 @@ static uint64_t nowMs() {
 // ── Timer callback data ─────────────────────────────────────────────
 
 struct TimerData {
-    GameLoop*   game_loop;
-    uWS::App*   app;
-    RedisStore* redis;
-    int         tick_count;
+    GameLoop*                game_loop;
+    uWS::App*                app;
+    RedisStore*              redis;
+    int                      tick_count;
+    WorldSnapshot            snap_buffer;      // A3: reused across ticks
+    std::string              msg_buffer;       // A3: reused across ticks
+    std::vector<std::string> removed_buffer;   // A2: reused across ticks
+
+    static constexpr int kFullSnapshotInterval = 100;  // every 5s at 20Hz
 };
 
 // ── Main ─────────────────────────────────────────────────────────────
@@ -183,10 +190,13 @@ int main() {
 
             switch (*type) {
                 case MsgType::Input: {
-                    auto input = protocol::parseInput(message);
-                    if (input) {
+                    // A4: parse into reusable msg object (zero-copy)
+                    if (protocol::parseInputInto(message, data->input_msg)) {
                         game_loop.queueInput(
-                            data->session_id, input->dx, input->dy, input->seq);
+                            data->session_id,
+                            data->input_msg.dx,
+                            data->input_msg.dy,
+                            data->input_msg.seq);
                     }
                     break;
                 }
@@ -252,16 +262,33 @@ int main() {
         // Run one game tick
         d->game_loop->tick();
 
-        // Broadcast world state to all subscribed clients
-        auto snap = d->game_loop->world().snapshot(d->game_loop->currentTick());
-        auto msg  = protocol::buildSnapshot(snap);
-        d->app->publish("world", msg, uWS::OpCode::BINARY);
+        Tick tick = d->game_loop->currentTick();
+        auto& world = d->game_loop->world();
+
+        d->tick_count++;
+        bool full_snapshot = (d->tick_count % TimerData::kFullSnapshotInterval == 0);
+
+        if (full_snapshot) {
+            // A2: Periodic full snapshot for correction (every 5s)
+            world.snapshotInto(tick, d->snap_buffer);
+            protocol::buildSnapshotInto(d->snap_buffer, d->msg_buffer);
+        } else {
+            // A2: Delta — only dirty entities + removed
+            world.collectRemovedSessions(d->removed_buffer);
+            world.dirtySnapshotInto(tick, d->snap_buffer);
+            protocol::buildDeltaInto(tick, d->snap_buffer.players,
+                                     d->removed_buffer, d->msg_buffer);
+        }
+
+        d->app->publish("world", d->msg_buffer, uWS::OpCode::BINARY);
+
+        // A2: Clear dirty flags after broadcast
+        systems::clearDirty(world.registry);
 
         // Periodic Redis updates (every 100 ticks = 5s at 20Hz)
-        d->tick_count++;
-        if (d->tick_count % 100 == 0) {
+        if (full_snapshot) {
             d->redis->updatePlayerCount(
-                static_cast<int>(d->game_loop->world().playerCount()));
+                static_cast<int>(world.playerCount()));
         }
     }, config.tickIntervalMs(), config.tickIntervalMs());
 

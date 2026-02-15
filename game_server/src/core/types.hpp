@@ -1,12 +1,26 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 #include <cstdint>
 #include <cmath>
 
 using SessionId = std::string;
 using Tick = uint32_t;
+
+// B1: Compact 64-bit key for internal lookups (avoids string hashing/comparison)
+using SessionKey = uint64_t;
+
+inline SessionKey toSessionKey(std::string_view s) {
+    // FNV-1a 64-bit hash
+    uint64_t h = 14695981039346656037ULL;
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
 
 struct Vec2 {
     float x = 0.0f;

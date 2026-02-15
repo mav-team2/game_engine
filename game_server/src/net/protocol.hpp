@@ -51,9 +51,21 @@ std::optional<InputMsg>    parseInput(std::string_view data);
 std::optional<InteractMsg> parseInteract(std::string_view data);
 std::optional<PingMsg>     parsePing(std::string_view data);
 
-// Build server messages (returns binary string: [type][msgpack])
+// Parse input into existing msg object (A4: zero-copy reuse)
+bool parseInputInto(std::string_view data, InputMsg& out);
+
+// Build server messages (returns binary string: [type][protobuf])
 std::string buildSnapshot(const WorldSnapshot& snapshot);
 std::string buildPong(uint64_t client_ts, uint64_t server_ts);
 std::string buildEvent(const std::string& type, const nlohmann::json& data);
+
+// In-place variant — writes into existing buffer (A1+A3: reuses capacity)
+void buildSnapshotInto(const WorldSnapshot& snapshot, std::string& out);
+
+// Delta compression (A2): only changed + removed entities
+void buildDeltaInto(Tick tick,
+                    const std::vector<PlayerSnapshot>& updated,
+                    const std::vector<std::string>& removed,
+                    std::string& out);
 
 } // namespace protocol

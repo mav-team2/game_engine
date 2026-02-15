@@ -20,11 +20,14 @@ void applyInput(entt::registry& reg, const Config& config) {
 void movement(entt::registry& reg, const Config& config, float dt) {
     auto view = reg.view<CPosition, const CVelocity>();
     for (auto [entity, pos, vel] : view.each()) {
-        pos.x += vel.dx * dt;
-        pos.y += vel.dy * dt;
-
-        pos.x = std::clamp(pos.x, 0.0f, config.map_width);
-        pos.y = std::clamp(pos.y, 0.0f, config.map_height);
+        // A2: only mark dirty if velocity is non-zero
+        if (vel.dx * vel.dx + vel.dy * vel.dy > 0.0001f) {
+            pos.x += vel.dx * dt;
+            pos.y += vel.dy * dt;
+            pos.x = std::clamp(pos.x, 0.0f, config.map_width);
+            pos.y = std::clamp(pos.y, 0.0f, config.map_height);
+            reg.emplace_or_replace<CDirty>(entity);
+        }
     }
 }
 
@@ -42,12 +45,18 @@ void greetingTimer(entt::registry& reg, float dt) {
 
     for (auto e : expired) {
         reg.remove<CGreeting>(e);
+        reg.emplace_or_replace<CDirty>(e);  // A2: state changed
     }
 }
 
 void cleanup(entt::registry& reg) {
     auto view = reg.view<CMarkedForRemoval>();
     reg.destroy(view.begin(), view.end());
+}
+
+void clearDirty(entt::registry& reg) {
+    auto view = reg.view<CDirty>();
+    reg.remove<CDirty>(view.begin(), view.end());
 }
 
 } // namespace systems

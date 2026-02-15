@@ -3,7 +3,7 @@
 #include "../ecs/components.hpp"
 #include "../core/types.hpp"
 #include <entt/entt.hpp>
-#include <unordered_map>
+#include <ankerl/unordered_dense.h>
 #include <optional>
 #include <string>
 
@@ -28,6 +28,16 @@ public:
     // Build plain-data snapshot for network serialization
     WorldSnapshot snapshot(Tick tick) const;
 
+    // In-place variant — reuses existing buffer capacity (avoids reallocation)
+    void snapshotInto(Tick tick, WorldSnapshot& out) const;
+
+    // A2: Build snapshot of only dirty (changed) entities
+    void dirtySnapshotInto(Tick tick, WorldSnapshot& out) const;
+
+    // A2: Collect session IDs of entities removed this tick
+    void collectRemovedSessions(std::vector<std::string>& out) const;
+
 private:
-    std::unordered_map<SessionId, entt::entity> sessions_;
+    // B1+B2: uint64_t key (FNV-1a hash) in flat hash map
+    ankerl::unordered_dense::map<SessionKey, entt::entity> sessions_;
 };

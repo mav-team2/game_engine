@@ -17,4 +17,7 @@ void greetingTimer(entt::registry& reg, float dt);
 // Destroy all entities marked for removal
 void cleanup(entt::registry& reg);
 
+// A2: Clear dirty flags after broadcast
+void clearDirty(entt::registry& reg);
+
 } // namespace systems

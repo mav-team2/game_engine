@@ -6,12 +6,41 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # ---- Build-speed toggles ------------------------------------------------
-option(GS_PCH "Enable precompiled headers for game_server target" OFF)
+option(GS_PCH "Enable precompiled headers for game_server target" ON)
+
+# ---- E2: Link-Time Optimization for Release builds ----------------------
+include(CheckIPOSupported)
+check_ipo_supported(RESULT ipo_supported OUTPUT ipo_error)
+if (ipo_supported)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+endif()
+
+# ---- E3: Aggressive optimization flags for Release ----------------------
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options(
+        "$<$<CONFIG:Release>:-O3>"
+        "$<$<CONFIG:Release>:-march=native>"
+    )
+endif()
 
 set(FETCHCONTENT_QUIET ON)
 set(FETCHCONTENT_UPDATES_DISCONNECTED ON)
 
 include(FetchContent)
+
+# ── Protocol Buffers (system-installed) ───────────────────────────────
+
+find_package(Protobuf REQUIRED)
+
+# ── ankerl::unordered_dense (B2: flat hash map) ─────────────────────
+
+FetchContent_Declare(unordered_dense
+    GIT_REPOSITORY https://github.com/martinus/unordered_dense.git
+    GIT_TAG        v4.5.0
+    GIT_SHALLOW    TRUE
+    EXCLUDE_FROM_ALL
+)
+FetchContent_MakeAvailable(unordered_dense)
 
 # ── Header-only dependencies ──────────────────────────────────────────
 
@@ -100,6 +129,11 @@ set(REDIS_PLUS_PLUS_BUILD_SHARED OFF CACHE BOOL "" FORCE)
 set(REDIS_PLUS_PLUS_BUILD_STATIC ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(redis_pp)
 
+# ── Protobuf code generation ─────────────────────────────────────────
+
+set(PROTO_SRC ${CMAKE_CURRENT_SOURCE_DIR}/proto/messages.proto)
+protobuf_generate_cpp(PROTO_GENERATED_SRC PROTO_GENERATED_HDR ${PROTO_SRC})
+
 # ── Game Server executable ────────────────────────────────────────────
 
 add_executable(game_server
@@ -109,9 +143,14 @@ add_executable(game_server
     src/game/game_loop.cpp
     src/net/protocol.cpp
     src/store/redis_store.cpp
+    ${PROTO_GENERATED_SRC}
 )
 
-target_include_directories(game_server PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(game_server PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_BINARY_DIR}          # generated .pb.h files
+    ${Protobuf_INCLUDE_DIRS}
+)
 
 # PCH only for this target
 if (GS_PCH)
@@ -123,6 +162,8 @@ if (GS_PCH)
     <memory>
     <optional>
     <chrono>
+    <entt/entt.hpp>
+    <nlohmann/json.hpp>
   )
 endif()
 
@@ -130,6 +171,8 @@ target_link_libraries(game_server PRIVATE
     uWebSockets
     EnTT::EnTT
     nlohmann_json::nlohmann_json
+    ${Protobuf_LITE_LIBRARIES}
+    unordered_dense::unordered_dense
     hiredis
     redis++::redis++_static
     pthread

@@ -49,3 +49,4 @@ struct CGreeting {
 // ── Tags ─────────────────────────────────────────────────────────────
 
 struct CMarkedForRemoval {};
+struct CDirty {};  // A2: marks entities whose state changed this tick

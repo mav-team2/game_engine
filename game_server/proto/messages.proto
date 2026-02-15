@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+package game;
+
+option optimize_for = LITE_RUNTIME;
+
+// ── Client → Server ─────────────────────────────────────────────────
+
+message InputMessage {
+    uint32 seq = 1;
+    float  dx  = 2;
+    float  dy  = 3;
+}
+
+message InteractMessage {
+    string action = 1;
+    string target = 2;
+}
+
+message PingMessage {
+    uint64 timestamp = 1;
+}
+
+// ── Server → Client ─────────────────────────────────────────────────
+
+enum PlayerStateEnum {
+    IDLE     = 0;
+    WALKING  = 1;
+    GREETING = 2;
+}
+
+message PlayerState {
+    string          session_id   = 1;
+    float           x            = 2;
+    float           y            = 3;
+    uint32          sprite_id    = 4;
+    string          display_name = 5;
+    PlayerStateEnum state        = 6;
+}
+
+message WorldSnapshot {
+    uint32               tick    = 1;
+    repeated PlayerState players = 2;
+}
+
+message DeltaUpdate {
+    uint32               tick    = 1;
+    repeated PlayerState updated = 2;
+    repeated string      removed = 3;
+}
+
+message PongMessage {
+    uint64 client_ts = 1;
+    uint64 server_ts = 2;
+}
+
+message EventMessage {
+    string type = 1;
+    bytes  data = 2;
+}

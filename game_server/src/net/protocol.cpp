@@ -1,23 +1,54 @@
 #include "protocol.hpp"
+#include "messages.pb.h"
 
 namespace protocol {
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
-static nlohmann::json decodePayload(std::string_view data) {
-    if (data.size() < 2) return nlohmann::json();
-    auto begin = reinterpret_cast<const uint8_t*>(data.data() + 1);
-    auto end   = begin + (data.size() - 1);
-    return nlohmann::json::from_msgpack(begin, end, true, false);
+// Payload starts at byte 1 (byte 0 is MsgType)
+static inline const uint8_t* payloadPtr(std::string_view data) {
+    return reinterpret_cast<const uint8_t*>(data.data() + 1);
 }
 
-static std::string packMessage(MsgType type, const nlohmann::json& j) {
-    auto packed = nlohmann::json::to_msgpack(j);
+static inline size_t payloadSize(std::string_view data) {
+    return data.size() - 1;
+}
+
+// Write [MsgType byte][serialized protobuf] into output buffer
+static void packInto(MsgType type,
+                     const google::protobuf::MessageLite& msg,
+                     std::string& out) {
+    size_t msg_size = msg.ByteSizeLong();
+    out.resize(1 + msg_size);
+    out[0] = static_cast<char>(type);
+    msg.SerializeWithCachedSizesToArray(
+        reinterpret_cast<uint8_t*>(&out[1]));
+}
+
+static std::string pack(MsgType type,
+                         const google::protobuf::MessageLite& msg) {
     std::string result;
-    result.reserve(1 + packed.size());
-    result.push_back(static_cast<char>(type));
-    result.append(reinterpret_cast<const char*>(packed.data()), packed.size());
+    packInto(type, msg, result);
     return result;
+}
+
+// Map internal PlayerState enum → protobuf enum
+static game::PlayerStateEnum toProtoState(PlayerState s) {
+    switch (s) {
+        case PlayerState::Moving:   return game::WALKING;
+        case PlayerState::Greeting: return game::GREETING;
+        default:                    return game::IDLE;
+    }
+}
+
+// Fill a protobuf PlayerState from a PlayerSnapshot
+static void fillPlayerState(game::PlayerState* ps, const PlayerSnapshot& p) {
+    ps->set_session_id(p.session_id);
+    ps->set_x(p.x);
+    ps->set_y(p.y);
+    ps->set_sprite_id(p.sprite_id);
+    ps->set_display_name(p.display_name);
+    ps->set_state(toProtoState(p.state));
 }
 
 // ── Parsing ──────────────────────────────────────────────────────────
@@ -35,75 +66,100 @@ std::optional<MsgType> getType(std::string_view data) {
 }
 
 std::optional<InputMsg> parseInput(std::string_view data) {
-    try {
-        auto j = decodePayload(data);
-        if (j.is_null()) return std::nullopt;
-        return InputMsg{
-            j.value("s",  uint32_t(0)),
-            j.value("dx", 0.0f),
-            j.value("dy", 0.0f)
-        };
-    } catch (...) {
+    if (data.size() < 2) return std::nullopt;
+    game::InputMessage pb;
+    if (!pb.ParseFromArray(payloadPtr(data), static_cast<int>(payloadSize(data)))) {
         return std::nullopt;
     }
+    return InputMsg{pb.seq(), pb.dx(), pb.dy()};
+}
+
+bool parseInputInto(std::string_view data, InputMsg& out) {
+    if (data.size() < 2) return false;
+    game::InputMessage pb;
+    if (!pb.ParseFromArray(payloadPtr(data), static_cast<int>(payloadSize(data)))) {
+        return false;
+    }
+    out.seq = pb.seq();
+    out.dx  = pb.dx();
+    out.dy  = pb.dy();
+    return true;
 }
 
 std::optional<InteractMsg> parseInteract(std::string_view data) {
-    try {
-        auto j = decodePayload(data);
-        if (j.is_null()) return std::nullopt;
-        return InteractMsg{
-            j.value("a", std::string{}),
-            j.value("t", std::string{})
-        };
-    } catch (...) {
+    if (data.size() < 2) return std::nullopt;
+    game::InteractMessage pb;
+    if (!pb.ParseFromArray(payloadPtr(data), static_cast<int>(payloadSize(data)))) {
         return std::nullopt;
     }
+    return InteractMsg{pb.action(), pb.target()};
 }
 
 std::optional<PingMsg> parsePing(std::string_view data) {
-    try {
-        auto j = decodePayload(data);
-        if (j.is_null()) return std::nullopt;
-        return PingMsg{j.value("ts", uint64_t(0))};
-    } catch (...) {
+    if (data.size() < 2) return std::nullopt;
+    game::PingMessage pb;
+    if (!pb.ParseFromArray(payloadPtr(data), static_cast<int>(payloadSize(data)))) {
         return std::nullopt;
     }
+    return PingMsg{pb.timestamp()};
 }
 
 // ── Building ─────────────────────────────────────────────────────────
 
 std::string buildSnapshot(const WorldSnapshot& snapshot) {
-    nlohmann::json j;
-    j["t"] = snapshot.tick;
+    std::string out;
+    buildSnapshotInto(snapshot, out);
+    return out;
+}
 
-    nlohmann::json players = nlohmann::json::object();
+void buildSnapshotInto(const WorldSnapshot& snapshot, std::string& out) {
+    game::WorldSnapshot pb;
+    pb.set_tick(snapshot.tick);
+
+    // Reserve space for players to avoid repeated reallocation
+    pb.mutable_players()->Reserve(static_cast<int>(snapshot.players.size()));
+
     for (const auto& p : snapshot.players) {
-        players[p.session_id] = {
-            {"x",  p.x},
-            {"y",  p.y},
-            {"sp", p.sprite_id},
-            {"n",  p.display_name},
-            {"st", static_cast<uint8_t>(p.state)}
-        };
+        fillPlayerState(pb.add_players(), p);
     }
-    j["p"] = players;
 
-    return packMessage(MsgType::Snapshot, j);
+    packInto(MsgType::Snapshot, pb, out);
+}
+
+void buildDeltaInto(Tick tick,
+                    const std::vector<PlayerSnapshot>& updated,
+                    const std::vector<std::string>& removed,
+                    std::string& out) {
+    game::DeltaUpdate pb;
+    pb.set_tick(tick);
+
+    pb.mutable_updated()->Reserve(static_cast<int>(updated.size()));
+    for (const auto& p : updated) {
+        fillPlayerState(pb.add_updated(), p);
+    }
+
+    pb.mutable_removed()->Reserve(static_cast<int>(removed.size()));
+    for (const auto& sid : removed) {
+        pb.add_removed(sid);
+    }
+
+    packInto(MsgType::Delta, pb, out);
 }
 
 std::string buildPong(uint64_t client_ts, uint64_t server_ts) {
-    nlohmann::json j;
-    j["ts"] = client_ts;
-    j["st"] = server_ts;
-    return packMessage(MsgType::Pong, j);
+    game::PongMessage pb;
+    pb.set_client_ts(client_ts);
+    pb.set_server_ts(server_ts);
+    return pack(MsgType::Pong, pb);
 }
 
 std::string buildEvent(const std::string& type, const nlohmann::json& data) {
-    nlohmann::json j;
-    j["type"] = type;
-    j["data"] = data;
-    return packMessage(MsgType::Event, j);
+    game::EventMessage pb;
+    pb.set_type(type);
+    // Serialize the JSON data to a binary string (stored as bytes in protobuf)
+    auto dumped = data.dump();
+    pb.set_data(dumped.data(), dumped.size());
+    return pack(MsgType::Event, pb);
 }
 
 } // namespace protocol
