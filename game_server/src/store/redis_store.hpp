@@ -19,6 +19,7 @@ public:
 
     // One-time token validation: GET + DEL atomically
     std::optional<std::string> consumeToken(const std::string& token);
+    std::optional<std::string> consumeDisplayToken(const std::string& token);
 
     // Load avatar hash from Redis
     std::optional<nlohmann::json> getAvatar(const std::string& session_id);
@@ -37,5 +38,8 @@ public:
                    MessageHandler handler);
 
 private:
+    std::optional<std::string> consumeTokenByPrefix(const std::string& prefix,
+                                                    const std::string& token);
+
     std::unique_ptr<sw::redis::Redis> redis_;
 };

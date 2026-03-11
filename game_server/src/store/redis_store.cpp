@@ -17,15 +17,24 @@ RedisStore::RedisStore(const std::string& uri) {
 RedisStore::~RedisStore() = default;
 
 std::optional<std::string> RedisStore::consumeToken(const std::string& token) {
+    return consumeTokenByPrefix("ws_token:", token);
+}
+
+std::optional<std::string> RedisStore::consumeDisplayToken(const std::string& token) {
+    return consumeTokenByPrefix("display_ws_token:", token);
+}
+
+std::optional<std::string> RedisStore::consumeTokenByPrefix(const std::string& prefix,
+                                                            const std::string& token) {
     try {
-        std::string key = "ws_token:" + token;
+        std::string key = prefix + token;
         auto val = redis_->get(key);
         if (val) {
             redis_->del(key);
             return *val;
         }
     } catch (const sw::redis::Error& e) {
-        LOG_ERROR(std::string("Redis consumeToken error: ") + e.what());
+        LOG_ERROR(std::string("Redis consumeTokenByPrefix error: ") + e.what());
     }
     return std::nullopt;
 }
