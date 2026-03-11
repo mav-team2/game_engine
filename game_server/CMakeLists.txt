@@ -155,6 +155,7 @@ add_executable(game_server
     src/game/world.cpp
     src/game/game_loop.cpp
     src/net/protocol.cpp
+    src/net/socket_policy.cpp
     src/store/redis_store.cpp
     ${PROTO_GENERATED_SRC}
 )
@@ -196,10 +197,12 @@ if (BUILD_TESTING)
         tests/test_main.cpp
         tests/world_systems_test.cpp
         tests/protocol_test.cpp
+        tests/display_socket_policy_test.cpp
         tests/redis_store_integration_test.cpp
         src/ecs/systems.cpp
         src/game/world.cpp
         src/net/protocol.cpp
+        src/net/socket_policy.cpp
         src/store/redis_store.cpp
         ${PROTO_GENERATED_SRC}
     )
