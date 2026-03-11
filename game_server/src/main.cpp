@@ -1,10 +1,12 @@
 #include "core/config.hpp"
 #include "core/logger.hpp"
 #include "core/types.hpp"
+#include "core/version.hpp"
 #include "ecs/systems.hpp"
 #include "game/game_loop.hpp"
 #include "game/world.hpp"
 #include "net/protocol.hpp"
+#include "net/socket_policy.hpp"
 #include "store/redis_store.hpp"
 
 #include <App.h>
@@ -22,6 +24,7 @@
 struct PerSocketData {
     SessionId session_id;
     InputMsg  input_msg;   // A4: reusable parse target (avoids per-message alloc)
+    SocketRole role = SocketRole::Player;
 };
 
 // ── Utilities ────────────────────────────────────────────────────────
@@ -63,7 +66,7 @@ struct TimerData {
 int main() {
     Config config = Config::fromEnv();
 
-    LOG_INFO("=== Game Server v0.1.0 ===");
+    LOG_INFO(std::string("=== Game Server v") + GAME_SERVER_VERSION + " ===");
     LOG_INFO("Port: " + std::to_string(config.port)
              + " | Tick: " + std::to_string(config.tick_rate) + "Hz"
              + " | Max players: " + std::to_string(config.max_players));
@@ -101,10 +104,16 @@ int main() {
     // ── uWebSockets application ──────────────────────────────────────
     uWS::App app;
 
+    auto sendInitialSnapshot = [&game_loop](auto* ws) {
+        auto snap = game_loop.world().snapshot(game_loop.currentTick());
+        auto msg  = protocol::buildSnapshot(snap);
+        ws->send(msg, uWS::OpCode::BINARY);
+    };
+
     app.ws<PerSocketData>("/ws/game", {
         .compression = uWS::SHARED_COMPRESSOR,
-        .maxPayloadLength = 4 * 1024,
-        .idleTimeout = 120,
+        .maxPayloadLength = 4 * 1024,   // 4KB 메세지 페이로드 크기 제한
+        .idleTimeout = 120,     // 유휴 연결 타임아웃 (초)
         .sendPingsAutomatically = true,
 
         // ── Upgrade (authentication) ─────────────────────────────────
@@ -134,13 +143,13 @@ int main() {
             std::string ext  (req->getHeader("sec-websocket-extensions"));
 
             res->template upgrade<PerSocketData>(
-                PerSocketData{std::move(*session_id)},
+                PerSocketData{std::move(*session_id), {}, SocketRole::Player},
                 key, proto, ext, context
             );
         },
 
         // ── Connection opened ────────────────────────────────────────
-        .open = [&game_loop, &redis](auto* ws) {
+        .open = [&game_loop, &redis, &sendInitialSnapshot](auto* ws) {
             auto* data = ws->getUserData();
             LOG_INFO("Connected: " + data->session_id);
 
@@ -175,9 +184,7 @@ int main() {
             ws->subscribe("world");
 
             // Send initial snapshot
-            auto snap = game_loop.world().snapshot(game_loop.currentTick());
-            auto msg  = protocol::buildSnapshot(snap);
-            ws->send(msg, uWS::OpCode::BINARY);
+            sendInitialSnapshot(ws);
         },
 
         // ── Message received ─────────────────────────────────────────
@@ -187,6 +194,7 @@ int main() {
             auto* data = ws->getUserData();
             auto type  = protocol::getType(message);
             if (!type) return;
+            if (!shouldProcessClientMessage(data->role, *type)) return;
 
             switch (*type) {
                 case MsgType::Input: {
@@ -233,6 +241,62 @@ int main() {
             j["session_id"] = data->session_id;
             j["player_count"] = static_cast<int>(game_loop.world().playerCount());
             redis.publish("ws:log", j.dump());
+        }
+    });
+
+    app.ws<PerSocketData>("/ws/display", {
+        .compression = uWS::SHARED_COMPRESSOR,
+        .maxPayloadLength = 4 * 1024,
+        .idleTimeout = 120,
+        .sendPingsAutomatically = true,
+
+        .upgrade = [&redis](auto* res, auto* req, auto* context) {
+            std::string token = extractQueryParam(req->getQuery(), "display_token");
+            if (token.empty()) {
+                res->writeStatus("401 Unauthorized")->end("Missing display_token");
+                return;
+            }
+
+            auto display_session_id = redis.consumeDisplayToken(token);
+            if (!display_session_id) {
+                res->writeStatus("401 Unauthorized")->end("Invalid display token");
+                return;
+            }
+
+            std::string key  (req->getHeader("sec-websocket-key"));
+            std::string proto(req->getHeader("sec-websocket-protocol"));
+            std::string ext  (req->getHeader("sec-websocket-extensions"));
+
+            res->template upgrade<PerSocketData>(
+                PerSocketData{std::move(*display_session_id), {}, SocketRole::Display},
+                key, proto, ext, context
+            );
+        },
+
+        .open = [&sendInitialSnapshot](auto* ws) {
+            auto* data = ws->getUserData();
+            LOG_INFO("Display connected: " + data->session_id);
+            ws->subscribe("world");
+            sendInitialSnapshot(ws);
+        },
+
+        .message = [](auto* ws, std::string_view message, uWS::OpCode opCode) {
+            if (opCode != uWS::OpCode::BINARY || message.empty()) return;
+
+            auto* data = ws->getUserData();
+            auto type = protocol::getType(message);
+            if (!type || !shouldProcessClientMessage(data->role, *type)) return;
+
+            auto ping = protocol::parsePing(message);
+            if (!ping) return;
+
+            auto pong = protocol::buildPong(ping->timestamp, nowMs());
+            ws->send(pong, uWS::OpCode::BINARY);
+        },
+
+        .close = [](auto* ws, int /*code*/, std::string_view /*msg*/) {
+            auto* data = ws->getUserData();
+            LOG_INFO("Display disconnected: " + data->session_id);
         }
     });
 
