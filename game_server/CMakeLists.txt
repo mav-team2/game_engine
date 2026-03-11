@@ -1,5 +1,7 @@
-cmake_minimum_required(VERSION 4.0)
+cmake_minimum_required(VERSION 3.22)
 project(game_server LANGUAGES CXX C)
+
+include(CTest)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -117,6 +119,17 @@ FetchContent_Declare(hiredis
 set(DISABLE_TESTS ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(hiredis)
 
+# redis-plus-plus's find_path(HIREDIS_HEADER hiredis) needs a directory that
+# contains a "hiredis/" subdirectory.  FetchContent names ours "hiredis-src/",
+# so create a symlink: <build>/hiredis_compat/hiredis -> hiredis_SOURCE_DIR
+set(_hiredis_compat "${CMAKE_BINARY_DIR}/hiredis_compat")
+file(MAKE_DIRECTORY "${_hiredis_compat}")
+if (NOT EXISTS "${_hiredis_compat}/hiredis")
+    file(CREATE_LINK "${hiredis_SOURCE_DIR}" "${_hiredis_compat}/hiredis" SYMBOLIC)
+endif()
+set(HIREDIS_HEADER "${_hiredis_compat}" CACHE PATH "" FORCE)
+set(HIREDIS_LIB    hiredis              CACHE STRING "" FORCE)
+
 # ── redis-plus-plus (built from source via FetchContent) ─────────────
 
 FetchContent_Declare(redis_pp
@@ -177,3 +190,38 @@ target_link_libraries(game_server PRIVATE
     redis++::redis++_static
     pthread
 )
+
+if (BUILD_TESTING)
+    add_executable(game_server_tests
+        tests/test_main.cpp
+        tests/world_systems_test.cpp
+        tests/protocol_test.cpp
+        tests/redis_store_integration_test.cpp
+        src/ecs/systems.cpp
+        src/game/world.cpp
+        src/net/protocol.cpp
+        src/store/redis_store.cpp
+        ${PROTO_GENERATED_SRC}
+    )
+
+    target_include_directories(game_server_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_BINARY_DIR}
+        ${Protobuf_INCLUDE_DIRS}
+    )
+
+    target_link_libraries(game_server_tests PRIVATE
+        EnTT::EnTT
+        nlohmann_json::nlohmann_json
+        ${Protobuf_LITE_LIBRARIES}
+        unordered_dense::unordered_dense
+        hiredis
+        redis++::redis++_static
+        pthread
+    )
+
+    add_test(NAME game_server_tests COMMAND game_server_tests)
+    set_tests_properties(game_server_tests PROPERTIES
+        ENVIRONMENT "REDIS_URL=tcp://127.0.0.1:6379"
+    )
+endif()
