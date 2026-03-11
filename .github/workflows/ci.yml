@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      redis:
+        image: redis:alpine
+        ports:
+          - 6379:6379
+
+    env:
+      REDIS_URL: tcp://127.0.0.1:6379
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake git libssl-dev zlib1g-dev libprotobuf-dev protobuf-compiler libprotoc-dev
+
+      - name: Configure
+        run: cmake -S game_server -B game_server/build -DBUILD_TESTING=ON -DGS_PCH=OFF
+
+      - name: Build
+        run: cmake --build game_server/build --parallel
+
+      - name: Run tests
+        run: ctest --test-dir game_server/build --output-on-failure
