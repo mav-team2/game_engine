@@ -29,12 +29,15 @@ void run_redis_store_integration_tests() {
     auto token = store.consumeToken("test-token");
     require(token.has_value() && *token == "test-session", "consumeToken should return stored session id");
     require(!raw.get("ws_token:test-token").has_value(), "consumeToken should delete the token key");
+    require(!store.consumeToken("test-token").has_value(), "consumeToken should only succeed once");
 
     auto displayToken = store.consumeDisplayToken("test-display-token");
     require(displayToken.has_value() && *displayToken == "display-session",
             "consumeDisplayToken should return stored display session id");
     require(!raw.get("display_ws_token:test-display-token").has_value(),
             "consumeDisplayToken should delete the display token key");
+    require(!store.consumeDisplayToken("test-display-token").has_value(),
+            "consumeDisplayToken should only succeed once");
 
     auto avatar = store.getAvatar("test-session");
     require(avatar.has_value(), "getAvatar should return stored hash values");

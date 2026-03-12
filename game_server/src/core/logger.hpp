@@ -26,7 +26,7 @@ inline std::string currentTimestamp() {
     return oss.str();
 }
 
-inline void logMsg(LogLevel level, const std::string& msg) {
+inline void logMsg(const LogLevel level, const std::string& msg) {
     const char* tag = "";
     switch (level) {
         case LogLevel::DEBUG: tag = "DEBUG"; break;

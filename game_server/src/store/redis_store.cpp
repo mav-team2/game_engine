@@ -28,11 +28,13 @@ std::optional<std::string> RedisStore::consumeTokenByPrefix(const std::string& p
                                                             const std::string& token) {
     try {
         std::string key = prefix + token;
-        auto val = redis_->get(key);
-        if (val) {
-            redis_->del(key);
-            return *val;
-        }
+        static constexpr const char* consume_script =
+            "local val = redis.call('GET', KEYS[1]) "
+            "if not val then return false end "
+            "redis.call('DEL', KEYS[1]) "
+            "return val";
+
+        return redis_->eval<std::optional<std::string>>(consume_script, {key}, {});
     } catch (const sw::redis::Error& e) {
         LOG_ERROR(std::string("Redis consumeTokenByPrefix error: ") + e.what());
     }
